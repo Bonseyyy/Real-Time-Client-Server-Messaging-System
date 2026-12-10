@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b5cff">
+  <title>LAN Chat</title>
+  <link rel="stylesheet" href="style.css?v=4.1">
+</head>
+<body>
+  <!-- ===== Login / register ===== -->
+  <section id="login-screen" class="screen">
+    <form id="login-form" class="card" autocomplete="on">
+      <h1>LAN Chat</h1>
+      <p class="muted" id="login-sub">Sign in or create an account to start chatting.</p>
+      <input id="username" placeholder="Username" minlength="3" maxlength="32" required
+             autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="username">
+      <input id="password" type="password" placeholder="Password" minlength="4" maxlength="128"
+             required autocomplete="current-password">
+      <div class="row">
+        <button type="submit" id="login-button">Log in</button>
+        <button type="button" id="register-button" class="secondary">Register</button>
+      </div>
+      <button type="button" id="demo-button" class="secondary hidden">Join chat</button>
+      <small id="mode-note" class="muted"></small>
+      <p id="login-error" class="error" role="alert"></p>
+    </form>
+  </section>
+
+  <!-- ===== Chat ===== -->
+  <section id="chat-screen" class="screen hidden">
+    <aside id="sidebar">
+      <header class="side-header">
+        <div>
+          <strong id="me-label"></strong>
+          <span id="status" class="status offline">offline</span>
+        </div>
+        <button id="logout-button" class="secondary compact">Log out</button>
+      </header>
+      <label class="proto-row">Application protocol
+        <select id="protocol">
+          <option value="ws">WebSocket</option>
+          <option value="sse">REST + SSE</option>
+        </select>
+      </label>
+      <div id="net-info" class="net-info"><span id="rtt">RTT –</span><span id="outbox-info"></span></div>
+      <p id="directory-error" class="error" role="status"></p>
+      <div class="list-title">Direct chats
+        <button id="new-chat-button" class="icon" title="Start chat" aria-label="Start chat">+</button></div>
+      <ul id="user-list" class="conv-list"></ul>
+      <div class="list-title" id="group-title">Groups
+        <button id="new-group-button" class="icon" title="Create group" aria-label="Create group">+</button></div>
+      <ul id="group-list" class="conv-list"></ul>
+    </aside>
+
+    <main id="chat">
+      <header>
+        <button id="back-button" class="icon" aria-label="Back">←</button>
+        <div class="chat-head"><strong id="chat-title">Choose a conversation</strong>
+          <small id="chat-sub" class="sub"></small></div>
+      </header>
+      <div id="messages" aria-live="polite" aria-label="Messages">
+        <p class="empty muted">Pick a chat on the left, or press + to start one.</p>
+      </div>
+      <form id="send-form">
+        <input id="message-input" placeholder="Write a message" autocomplete="off" maxlength="4000" disabled>
+        <button id="send-button" type="submit" disabled>Send</button>
+      </form>
+    </main>
+  </section>
+
+  <!-- ===== New chat / new group dialog ===== -->
+  <dialog id="dialog">
+    <form id="dialog-form" method="dialog" class="dialog-body">
+      <h2 id="dialog-title">New chat</h2>
+      <input id="dialog-name" placeholder="Group name" maxlength="64">
+      <p class="muted left" id="dialog-hint">Choose who to chat with:</p>
+      <ul id="dialog-users" class="pick-list"></ul>
+      <p id="dialog-error" class="error"></p>
+      <div class="row">
+        <button type="button" id="dialog-cancel" class="secondary">Cancel</button>
+        <button type="submit" id="dialog-ok">Start</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="notice" role="status" aria-live="polite"></div>
+  <script src="/protocol-js/chat-transport.js"></script>
+  <script src="app.js?v=4.1"></script>
+</body>
+</html>

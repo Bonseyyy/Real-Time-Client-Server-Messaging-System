@@ -1,0 +1,7 @@
+scenario,proto,sent,acked,delivered,lost,duplicates,extra_ms
+offline,ws,100,100,100,0,0,4.87
+flap,ws,100,100,100,0,0,nan
+retry,ws,100,100,100,0,0,nan
+offline,sse,100,100,100,0,0,85.52
+flap,sse,100,100,100,0,0,nan
+retry,sse,100,100,100,0,0,nan
