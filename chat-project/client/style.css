@@ -65,9 +65,10 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .msg.pending { opacity: .65; }
 #send-form { display: flex; gap: 8px; padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
   border-top: 1px solid var(--border); }
-#send-form input { flex: 1; }
+#send-form input { flex: 1; min-width: 0; }
 
 @media (min-width: 760px) {
+  #chat-screen.in-chat #sidebar { display: flex; }
   #sidebar { width: 320px; flex: none; }
   #chat { display: flex; flex: 1; }
   #back-button { display: none; }

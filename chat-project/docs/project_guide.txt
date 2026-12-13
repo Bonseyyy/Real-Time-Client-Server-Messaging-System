@@ -1,0 +1,243 @@
+Overview|How LAN Chat works|README.md  /  server/main.py  /  protocols/__init__.py
+A phone sends a message to the laptop. The laptop checks the sender, saves the message and forwards it to the right people. Each browser can use either of two protocols.
+@Browser|WS or HTTP|Python server|SQLite
+#One laptop can play two roles
+The server is a Python process listening on port 8000. The laptop's browser is an independent client. Open localhost on the laptop and sign in as Omar. A phone running the same page can sign in as Ahmed. Both clients exchange messages through the Python process.
+The laptop also serves the interface, so a phone needs a browser and network access. Closing a browser disconnects that client. Stopping Python disconnects everyone. Stored conversations remain on disk.
+#Reading map
+|Pages|Question|Where to look
+|02-04|What runs on the laptop, and how do phones connect?|Dependencies, LAN and server
+|05-07|What happens after I press Send?|Protocols, message examples and recovery
+|08-10|Who can see each conversation?|Accounts, database, groups and browser
+|11-12|How do we know it works?|Monitoring, tests and measured results
+|13-15|How do we demonstrate and explain it?|Setup, oral defense and glossary
+!Follow one example throughout the guide. Omar sends "Meet at 5?" by WebSocket. Ahmed receives it over Server-Sent Events. The examples use invented account names, IDs and timestamps.
+~
+Technology|What we used and why|requirements.txt  /  benchmarks/requirements.txt  /  protocols/tests/requirements-test.txt
+The runtime has four top-level package requirements. Python supplies the database driver, asynchronous tasks, networking primitives and most of the account logic.
+#Runtime dependencies
+|Tool|What it does here|Why it fits
+|Python 3.11.9 in the recorded run|Runs the server, storage and test scripts.|One language covers network handling, SQL access and measurement.
+|FastAPI|Defines HTTP routes, WebSocket handlers and dependencies.|The same application can serve a page, a JSON response and a continuous stream.
+|Uvicorn, standard extras, 0.35+|Listens for TCP connections and passes events to FastAPI through ASGI.|The application can await incoming events without implementing HTTP parsing.
+|websockets 15+|Provides WebSocket support, including the selected Sans-I/O backend. Test clients also use it.|The library handles framing and the handshake. Project code defines chat behavior.
+|qrcode|Encodes the printed local URL for scanning.|Typing a private IP and port on four small screens is easy to get wrong.
+#What comes with the stack
+FastAPI uses Starlette for features such as streaming responses and static files. Pydantic models validate account and group request bodies. The chat schema has its own checks so both messaging protocols enforce the same rules.
+Python's asyncio coordinates network tasks. sqlite3 saves records. hashlib, secrets and hmac support password and session checks. Browser JavaScript provides WebSocket, EventSource and fetch. HTML and CSS supply the interface.
+!Development tools have separate jobs. pytest tests behavior, HTTPX drives HTTP calls, Matplotlib plots measurements, Node runs JavaScript tests, Playwright controls Edge and ReportLab builds PDFs. Phones need none of these tools installed.
+~
+Member 1   /   Network|How a phone reaches the laptop|server/network_utils.py  /  server/main.py  /  client/index.html
+A URL tells the browser which protocol, host, port and resource to use. Understanding each part makes connection problems easier to isolate.
+>http://192.168.1.5:8000/health
+This example uses the laptop address observed during setup. The router may assign another address later. Always check the address printed at startup.
+|Layer|What happens during the request
+|Application|The browser sends an HTTP GET for /health. FastAPI returns a small JSON response. A request for / loads the chat page instead.
+|Transport|TCP opens a connection to port 8000. It orders bytes and retransmits missing data while the connection works. The application decides what each message means.
+|Network|IPv4 identifies the laptop. In the example network, a phone at 192.168.1.4 and laptop at 192.168.1.5 share a /24 subnet.
+|Link and physical|The Wi-Fi access point carries traffic between devices. The operating system and adapters handle address resolution, frames and radio transmission.
+#Three addresses that behave differently
+The server binds to 0.0.0.0 by default. That allows incoming connections on available IPv4 interfaces. On the laptop, localhost or 127.0.0.1 reaches that computer. On a phone, localhost points back to the phone itself. Use the laptop's Wi-Fi address from the phone.
+#Why there is a UDP socket in a TCP project
+get_lan_ip() asks the operating system which local interface it would use to reach 10.255.255.255. It reads the socket's local address without sending a chat message. A VPN can change that route. The actual chat protocols both use TCP.
+!The QR code contains a URL. It grants no special network access. A guest network that isolates clients can block the connection even when both devices display the same Wi-Fi name.
+~
+Member 1   /   Server|How one server handles many clients|server/main.py  /  server/connection_manager.py  /  protocols/sse_adapter.py
+A connection represents one open device channel. An account can own several connections, including a WebSocket on a laptop and an SSE stream on a phone.
+#Startup sequence
+|Step|What the code does|Why the order matters
+|1   Prepare|Create the FastAPI app, metrics object and ConnectionManager.|Both protocols see the same users and counters.
+|2   Attach|Register account routes and install the protocol handlers with SQLiteStore and resolve.|Both paths check tokens, validate targets and write to the same database.
+|3   Serve|Mount the transport script and then the client directory at /. Start Uvicorn.|The general static mount comes last so API requests reach their handlers.
+#What asynchronous means in this project
+An async function can pause at an await while waiting for I/O. The event loop then runs another task. For example, Ahmed can connect while Omar's handler is waiting for a send to finish. A separate operating-system thread per phone is unnecessary.
+Password work runs in FastAPI's thread pool. The messaging core uses asyncio.to_thread for database writes and delivery confirmations. Some reads still run synchronously. A slow read can delay the event loop, which matters under load.
+#What happens if one phone goes offline?
+ConnectionManager groups live connections by username. Each connection supplies a send function. For WebSocket it writes a text frame. For SSE it adds data to a stream queue. asyncio.gather starts independent sends together.
+A send has a five-second timeout. A failure removes that connection and the cleanup path tolerates a second removal. The user appears offline after the last device drops. Uvicorn is configured with 20-second WebSocket ping and timeout settings. SSE sends idle comments every 15 seconds.
+!One process owns the live connection map. Starting multiple independent workers would split that map. A larger deployment would need a way for workers to exchange delivery and presence events.
+~
+Member 2   /   Protocols|Two ways to carry the same chat|protocols/ws_adapter.py  /  protocols/sse_adapter.py  /  protocols/PROTOCOL.md
+Both paths carry JSON. Their application rules differ in how a client connects, submits a message, receives a reply and resumes after disconnection.
+|Action|A   WebSocket|B   REST + SSE
+|Open|The HTTP handshake upgrades /ws to a two-way socket.|EventSource opens GET /sse. The response stays open for server events.
+|Send|Write a JSON chat frame on the socket.|Use fetch to POST JSON to /api/messages.
+|Accept|Read an ack frame on the same socket.|Read the JSON response. HTTP 201 means new and 200 means duplicate.
+|Receive|Read a chat frame from the socket.|Read a text/event-stream event with a sequence ID and JSON data.
+|Confirm|Write a received frame with sequence numbers.|POST the sequence numbers to /api/received.
+|Recover|Reconnect with backoff. A sync frame can request catch-up.|EventSource can reconnect with Last-Event-ID. GET /api/sync supports paging.
+#Why use WebSocket?
+A single full-duplex connection allows client and server to send independently. This suits rapid conversation. The browser transport handles reconnect timing, outstanding sends and application-level latency probes.
+#Why combine REST and SSE?
+A browser EventSource receives updates in one direction. REST provides the return path for chat and confirmations. The client serializes its outgoing chat POSTs so their order is easier to preserve. A response delay therefore slows the next send.
+!Interoperability comes from Messenger. The inbound adapter gives it a sender and a request. The connection manager selects the receiving device's send function. Omar and Ahmed can choose different protocols without creating different conversations.
+~
+Member 2   /   Message trace|What happens after Send?|client/app.js  /  protocols/schema.py  /  protocols/core.py  /  storage/protocol_store.py
+Omar is online through WebSocket. Ahmed is listening over SSE. Assume the database assigns sequence 42. These examples show the important fields of each exchange.
+#1    Compose and validate
+> {"type":"chat","id":"m7","recipient":"ahmed","body":"Meet at 5?"}
+sendMessage() asks ChatTransport to assign an ID and keep the request in its outbox. The interface shows a pending bubble. The sample uses m7 for readability. The browser normally creates a UUID.
+parse_chat() checks the ID format, target and message body. The body must contain text and is limited to 4,000 characters. The server takes Omar's identity from his session. A sender field supplied in the request cannot change it.
+#2    Save once and push to Ahmed
+Messenger.handle_chat() checks for an existing sender and ID. The resolver looks up Ahmed. SQLiteStore.add() commits the history row and delivery row together. The manager then pushes the envelope to Ahmed's open stream.
+>id: 42
+>data: {"type":"chat","seq":42,"id":"m7","sender":"omar",
+>data:  "recipient":"ahmed","body":"Meet at 5?","ts":1800000000000}
+#3    Distinguish acceptance from receipt
+> {"type":"ack","id":"m7","status":"stored","seq":42,
+>  "delivered":1,"queued":0,"duplicate":false,"ts":1800000000001}
+The server sends Omar this ACK after attempting delivery. A live push can mean the SSE data entered a queue. Ahmed's browser separately posts {"seqs":[42]} to /api/received. The server marks the row received and attempts a receipt event to Omar.
+!A server ACK establishes storage. A recipient confirmation establishes client receipt. Neither proves that Ahmed read the message. The two replies can arrive close together.
+~
+Member 2   /   Reliability|What if a connection drops?|protocols/core.py  /  protocols/js/chat-transport.js  /  storage/protocol_store.py
+The system permits repeated delivery attempts. It uses stable IDs and database constraints to prevent another stored copy, then merges repeats in the browser.
+#Three identifiers with different jobs
+|Identifier|Who chooses it?|Why it matters
+|id = m7|Sending browser|A retry can identify the same send before the browser knows its sequence.
+|seq = 42|SQLite|Orders stored messages and identifies the row to confirm. A group shares one sequence.
+|store_id|SQLite store|Identifies the database across restarts. A replacement database can reuse old sequence numbers.
+#Four failure cases
+|What went wrong?|How the implementation recovers
+|Ahmed was offline.|His row has no received_at value. On reconnect the server sends welcome with the pending count and replays pending records.
+|Omar lost the server ACK.|The outbox can resend m7 after reconnect. The same sender, ID, target and text return the existing sequence. Changed text or target produces id_conflict.
+|Ahmed received the text but his confirmation was lost.|The server may resend sequence 42. The transport suppresses a repeated display and confirms it again. The interface also merges matching sender and ID.
+|Python stopped after committing.|SQLite keeps the message and recipient state. A restart with the same file restores pending deliveries. Connected browsers must reconnect.
+#What limits the guarantee?
+The browser remembers up to 5,000 seen sequences per user and batches confirmations for about 20 ms, up to 500 IDs per request. It clears its sequence filter if the store identity changes. History can fill gaps even on another device.
+!A message waiting only in an unsent browser outbox can be lost if browser data is cleared. Storage may also be unavailable in private browsing. The server's durability guarantee begins at the database commit.
+~
+Member 3   /   Accounts|How the server knows who you are|storage/auth.py  /  storage/api.py  /  server/main.py
+An account is a persistent identity. A session token is a revocable credential for that identity. A connection is a live path to a device. Keeping them separate allows the same user to sign in from a second browser.
+#Registration and login
+|Stage|Implementation|Reason
+|Register|POST /register checks a 3-32 character username and a 4-128 character password. A duplicate username returns 409.|A unique name gives direct messages an unambiguous destination.
+|Store|Generate a random 16-byte salt. Apply PBKDF2-HMAC-SHA256 for 200,000 iterations.|A different salt changes the stored result even for equal passwords. Repeated hashing adds work to each guess.
+|Log in|POST /login recomputes the candidate hash with the saved salt. compare_digest checks it.|The server can verify the password without storing its original text.
+|Issue token|secrets.token_urlsafe(32) creates the credential. SQLite stores its SHA-256 hash.|Multiple devices can have separate sessions. The token table contains hashes.
+#How later requests are authorized
+The web interface sends an Authorization header containing Bearer and the token to account routes. Browser WebSocket and EventSource connections pass user and token in the URL. The messaging POSTs also use this query format. The server checks that the token belongs to that username.
+GET /me checks a saved session. GET /users lists registered accounts and their live presence. Logout closes the browser transport and requests removal of the token. It preserves the account and message history.
+!Scope of protection. This demo uses plain HTTP and WS. Messages are readable by the server and stored as text. Tokens in URLs can appear in logs. Use disposable credentials on a trusted LAN. Deployment beyond the demo would require additional protections such as HTTPS and WSS.
+~
+Member 3   /   Database|How SQLite stores a group message|storage/db.py  /  storage/protocol_store.py  /  storage/groups.py  /  storage/messages.py
+SQLite keeps accounts, membership and history in a file on the laptop. There is no separate database service to start. Transactions let the server commit related changes together.
+#How the tables fit together
+|Tables|Key relationship|Purpose
+|users and tokens|Each token hash belongs to a username.|One account can have several sessions.
+|chat_groups and group_members|A pair of group ID and username identifies a membership.|A user can join many groups. Only members can send or add members.
+|messages|seq identifies the message. The sender and client_id pair must be unique.|Stores one body and either a direct recipient or a group ID.
+|deliveries|The pair of seq and username identifies one recipient.|Tracks who still needs a replay. A missing received_at means pending.
+|store_identity|One persistent random value per database.|A browser can distinguish a restart from a new database.
+#Worked example   /   Team group 3
+Omar creates Team through POST /groups. The creator joins automatically. Ahmed, Mona and Salma join too. The target group:3 tells resolve() to check membership. The core excludes Omar from the recipient list and stores one message, sequence 43.
+|Delivery row|State after two confirmations|On reconnect
+|43 + Ahmed|received_at is set|Available in history
+|43 + Mona|received_at is set|Available in history
+|43 + Salma|received_at is empty|Replay automatically
+SQLite uses write-ahead logging (WAL) so readers can continue during writes. Only one writer commits at a time. The database adapter keeps a connection open to avoid repeatedly closing and reopening the WAL between operations.
+!History uses current membership. A newly added member can read older group messages. Those messages have no original delivery row for that new member. The interface does not support leaving or removing members.
+~
+Member 4   /   Browser|What the client keeps on your phone|client/index.html  /  client/style.css  /  client/app.js  /  protocols/js/chat-transport.js
+The client is plain HTML, CSS and JavaScript. The browser downloads it from the same server that handles chat. There is no phone installation or frontend build step.
+#What each file controls
+|File|Responsibility
+|index.html|Sign-in form, chat list, protocol selector, conversation, send form and group dialog.
+|style.css|On narrow screens, show the list or the open chat. At 760 pixels and above, keep the sidebar beside the conversation. Adapt colors to the system theme.
+|app.js|Manage the current account, contacts, unread counts and conversation list. Insert message text through textContent so the browser displays literal text.
+|chat-transport.js|Open the selected protocol, normalize incoming events, save outgoing requests, process ACKs, reconnect and filter duplicates.
+#Three kinds of browser state
+In memory, a map separates conversations. For Omar, u:ahmed identifies the direct thread in either direction. The key g:3 identifies the group. A live group message and its history version both resolve to that key.
+sessionStorage keeps the login token and username for the tab. localStorage holds the protocol preference, the per-user outbox, remembered sequences and pending or failed interface messages. SQLite holds accepted messages.
+#How a reload restores a conversation
+On login the client starts its history cursor at zero. A welcome event refreshes the directory and requests /history in pages of 1,000. The last sequence becomes the next cursor. A live message can arrive during this request. addMessage() merges entries with the same sender and ID.
+The browser checks the directory every 15 seconds. Presence and group_update events can refresh the view earlier. Switching protocols reopens the connection with the same account and outstanding sends.
+!A second device can recover the account's history even if another phone already confirmed the messages. Delivery is tracked per recipient account. The browser's read position and unsent drafts are local.
+~
+Evaluation   /   Evidence|What the dashboard actually measures|server/metrics.py  /  server/main.py  /  protocols/tests/  /  benchmarks/browser_check.py
+Open /stats/ui in a separate tab while two devices exchange messages. The page refreshes once a second. Use the JSON endpoints to distinguish traffic from stored chat records.
+|Endpoint|What to inspect|How to interpret it
+|/health|A small status response|Confirms HTTP reachability. It does not test a chat exchange.
+|/online|Distinct connected usernames|One user with two devices appears once.
+|/stats|Active, peak and total connections, bytes, rates, latency and errors|A reconnect creates another connection. Counts can exceed the number of people.
+|/stats/protocols|Store identity, delivery records, outstanding confirmations and protocol counters|A message to three recipients adds three delivery records. A retry can increase the duplicate counter.
+#Reading the numbers
+The traffic window keeps recent timestamps and byte sizes. A rate of 10 incoming messages per second corresponds to 50 recorded inputs over five seconds. Pings, confirmations and other protocol traffic can contribute, so use chat-specific counters to count user sends.
+The WebSocket client sends a ping about every five seconds and reports its round-trip time. The server also records processing time. The dashboard summarizes up to 1,000 recent samples. Neither number measures the full time until a second phone draws a bubble.
+#What was tested during the revision
+|Evidence|Coverage and limits
+|60 Python tests passed|59 protocol checks used an isolated in-memory fixture. One integration test restarted the production entry point using the same temporary SQLite database.
+|13 JavaScript tests passed|Node exercised both transports, protocol switching, queued sends, retries and reconnect behavior using the wire-test server.
+|Edge browser check passed|Three browser contexts at widths of 360, 390 and 1,024 pixels exercised registration, direct and group chat, sidebar visibility and reload.
+!The test runs check specific scenarios. Physical phones can still behave differently when Wi-Fi drops, a browser is suspended or the access point isolates devices.
+~
+Evaluation   /   Benchmarks|What the measurements show|benchmarks/results/summary.md  /  latency.csv  /  scalability.csv  /  groups.csv  /  reliability.csv
+The recorded run used Windows, Python 3.11.9 and a temporary SQLite database on 13 December 2026. All clients ran on the laptop. A shared clock measured elapsed time without phone clock differences.
+#Direct delivery   /   30 messages per protocol
+|Protocol|Mean delivery|Median|p95 delivery|Mean ACK
+|WebSocket|20.87 ms|20.27 ms|25.64 ms|21.27 ms
+|REST + SSE|29.01 ms|27.39 ms|34.45 ms|36.87 ms
+Each trial waited for delivery and an ACK before sending again. The median is the middle of the sample. The p95 value describes the slower end, with roughly 95% of observations at or below it. WebSocket averaged 8.14 ms less delivery time in this run.
+#Group comparison   /   time to the final recipient
+%WebSocket|19.57|29.84
+%REST + SSE|37.62|70.83
+The separate group experiment used four connected clients and 30 sends per case. Reaching the last of three peers took longer than reaching one. These values come from a different trial than the first table.
+#Load   /   10 sends per client in a ring
+|Clients|WS msg/s|SSE msg/s|WS p95|SSE p95
+|4|39.4|23.7|375 ms|124 ms
+|8|41.4|21.0|1,141 ms|420 ms
+|12|45.2|22.4|1,635 ms|638 ms
+All 480 ring messages arrived. WebSocket let sends queue up. REST waited for each response, reducing the offered load. Higher throughput can coexist with longer waits, so these results cannot establish which protocol is faster for every workload.
+!Offline replay, mid-stream disconnection and repeated-ID retries each used 20 messages per protocol. All 120 arrived with no observed duplicate deliveries. Reconnecting and receiving 20 queued messages took 399 ms over WS and 822 ms over SSE, including login.
+~
+Practice   /   Walkthrough|Run the project and check each layer|README.md  /  server/main.py  /  benchmarks/run_all.py
+Run the commands in PowerShell from the chat-project folder. Keep the server terminal open. The local virtual environment already contains the runtime packages.
+#Start the existing installation
+>.\.venv\Scripts\python.exe server/main.py
+On a fresh laptop, first create the environment and install dependencies. These two setup commands are only needed for a new installation. Then run the startup command above.
+>python -m venv .venv
+>.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+#Five-minute demonstration
+|Time|Action|What to observe
+|0-1 min|Open localhost:8000 on the laptop. Use the printed LAN URL on the phones. Sign in separately.|Open /stats/ui and count connections. The laptop browser is another client.
+|1-2 min|Select REST + SSE on one phone. Exchange messages with a WebSocket user.|Both directions work. Direct conversations stay separate.
+|2-3 min|Create a group with three other members. Send a message.|The group appears for members. The first receipt only proves that one member received it.
+|3-4 min|Disconnect one phone, send two messages and reconnect it.|Both messages appear without a manual refresh. Check pending_unacked as confirmations arrive.
+|4-5 min|Sign into an existing account in a new browser context.|History includes earlier conversations. Compare the dashboard with the benchmark results.
+#If something goes wrong
+If the phone cannot open the page, test the printed address with /health. Verify http, the current Wi-Fi IP, port 8000, guest isolation and the laptop's private-network firewall settings. If /health works, check the session and transport status next.
+!Stop the server with Ctrl+C. For a clean rehearsal, set $env:CHAT_DB_PATH to a new, unused database filename before startup. Use a fresh browser profile too. This preserves the original database and avoids resending an old outbox.
+~
+Practice   /   Oral defense|Questions each member should answer|CSEN 503  /  Winter 2026  /  Project walkthrough
+Use the role labels from the README to locate each part of the implementation. For a one-minute answer, state the problem, point to one function, explain the choice and give a concrete failure case.
+#Member 1    Why can the laptop send messages too?
+The server is a listening process. The laptop browser opens its own client connection through localhost. ConnectionManager records that connection like a phone. Show /stats, open a second browser and explain why the user count can stay constant as the connection count rises.
+Why keep TCP and application acknowledgements? TCP handles byte delivery over a connection. It cannot tell Omar that SQLite committed his message or that Ahmed's application accepted it. Those events need their own protocol signals.
+#Member 2    How do different protocols communicate?
+Both adapters call Messenger.handle_chat(). They share validation, storage and routing. The receiving connection determines the outgoing transport. Trace m7 on page 6 and explain how the same ID prevents a second insert when an ACK disappears.
+Why can a repeat still travel over the network? A lost recipient confirmation leaves a pending row. Replaying it protects against loss. The seen-sequence filter and conversation merge prevent another visible bubble.
+#Member 3    Why have messages and deliveries?
+The text belongs to one message. Delivery state belongs to each recipient. If Salma is offline while Ahmed and Mona confirm, one shared delivered flag would lose that distinction. Show SQLiteStore.add() and mark_received() with the example on page 9.
+Why use SQLite? It provides transactions and persistence without another service. Its single-writer model and the shared laptop limit how far this design can scale.
+#Member 4    Which protocol performed better?
+WebSocket had lower mean direct latency and higher ring throughput in these tests. At 12 clients its p95 delay was also longer. Explain the different sending patterns, then separate loopback results from physical Wi-Fi behavior.
+!The original three-page design report is the submission document. Use this longer guide for practice. Each member should be able to trace a real message, show their own code changes and explain one limitation in their own words.
+
+~
+Reference   /   Glossary|Technical terms in plain language|Quick reference for the code, the dashboard and the oral defense
+Read each term alongside the example from the project. Several terms describe different parts of the same message exchange.
+#Network and server
+|Term|What it means here
+|LAN and IP|A local area network connects nearby devices. An Internet Protocol address identifies the laptop interface the phone should contact.
+|TCP and port|Transmission Control Protocol provides an ordered byte stream. The port identifies the listening service on that computer.
+|HTTP and API|Hypertext Transfer Protocol defines requests and responses. An application programming interface specifies the operations the client can ask the server to perform.
+|ASGI|Asynchronous Server Gateway Interface is the interface Uvicorn uses to pass requests and connection events to the Python application.
+|REST and SSE|Representational State Transfer is an API style. Server-Sent Events carry updates from the server over an open HTTP response.
+#Messages and storage
+|Term|What it means here
+|JSON|JavaScript Object Notation encodes named fields and values as text. Both the browser and Python can parse it.
+|UUID|A universally unique identifier gives an outgoing message a stable label before the database assigns a number.
+|ACK and RTT|An acknowledgement confirms a defined event. Round-trip time measures the delay between sending a request and receiving its reply.
+|Idempotence|Repeating the same operation produces the same intended stored result. Another attempt with m7 leaves one accepted message.
+|SQL and transaction|Structured Query Language reads and changes records. A transaction lets the server commit all related writes together or undo them on failure.
+|Hash and salt|A hash produces a digest from input. A salt is a random value mixed into a password calculation so equal passwords can have different stored digests.
+!A useful check when you see the word delivered is to ask which event the code counted. A live push, a recipient confirmation and a human reading the text are three different events.

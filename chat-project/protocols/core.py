@@ -82,14 +82,18 @@ class Messenger:
         if existing is not None:
             return self._duplicate_ack(req, existing)
 
-        recipients, group = await self._resolve(sender, req.recipient, req.id)
+        try:
+            recipients, group = await self._resolve(sender, req.recipient, req.id)
+        except ProtocolError as exc:
+            exc.msg_id = req.id
+            raise
         if group is not None:  # group message: the sender already has their own copy
             recipients = [u for u in recipients if u != sender]
         recipients = list(dict.fromkeys(recipients))
         if not recipients:
             raise ProtocolError("no_recipients", "message has no recipients", msg_id=req.id)
 
-        records, duplicate = self.store.add(
+        records, duplicate = await asyncio.to_thread(self.store.add,
             sender=sender, msg_id=req.id, target=req.recipient, is_group=group is not None,
             recipients=recipients, body=req.body, client_ts=req.client_ts)
         if duplicate:  # lost a race with an identical concurrent retry
@@ -142,7 +146,7 @@ class Messenger:
         """Mark messages as received and tell the original senders (receipts).
         Idempotent: repeated acks change nothing. Returns how many were newly acked."""
         seqs = parse_received(msg)
-        newly = self.store.mark_received(user, seqs)
+        newly = await asyncio.to_thread(self.store.mark_received, user, seqs)
         self.counters["received_acks"] += len(newly)
         receipts = [r for r in newly if r.sender != r.recipient]
         if receipts:

@@ -1,3 +1,5 @@
+> Historical planning notes from before integration. For the running implementation and current test results see [the design report](design_document.md) and [revision summary](../output/pdf/member_summary.pdf).
+
 # Accounts, Persistent Storage & Group Chat (Member 3)
 
 These are the team's two **additional features**. The bullets below are ready to copy into the PDF.

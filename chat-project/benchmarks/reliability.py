@@ -77,6 +77,7 @@ async def flap(base, proto, n, interval=0.01):
             ids.append(await a.send(b1.name, f"flap {i}"))
             await asyncio.sleep(interval)
         await wait_until(lambda: all(i in b1.recv_at or i in b2.recv_at for i in ids), timeout=15)
+        await wait_until(lambda: len(a.ack_at) == n, timeout=10)
         counts = _seqs_seen(b1, b2)
         got = sum(1 for i in ids if i in counts)
         raw_dups = sum(v - 1 for v in counts.values() if v > 1) + b1.duplicates + b2.duplicates
@@ -91,7 +92,6 @@ async def retry(base, proto, n):
     a = BenchClient(base, f"retry_a_{tag}_{proto}", proto)
     b = BenchClient(base, f"retry_b_{tag}_{proto}", proto)
     await a.start(); await b.start()
-    dup_acks = 0
     try:
         ids = []
         for i in range(n):
@@ -102,20 +102,21 @@ async def retry(base, proto, n):
                     await a._ws.send(json.dumps(msg))
                 else:
                     r = await a.http.post("/api/messages?" + a._params(), json=msg)
-                    if r.json().get("duplicate"):
-                        dup_acks += 1
+                    r.raise_for_status()
+                    await a._dispatch(r.json())
             ids.append(mid)
         await wait_until(lambda: all(i in b.recv_at for i in ids), timeout=10)
+        await wait_until(lambda: a.duplicate_acks == n, timeout=10)
         await asyncio.sleep(0.5)                               # give any wrong second copy time to arrive
         got = sum(1 for i in ids if i in b.recv_at)
-        return {"scenario": "retry", "proto": proto, "sent": n, "acked": n,
+        return {"scenario": "retry", "proto": proto, "sent": n, "acked": len(a.ack_at),
                 "delivered": got, "lost": n - got, "duplicates": b.duplicates, "extra_ms": float("nan"),
-                **({"duplicate_acks": dup_acks} if proto == "sse" else {})}
+                "duplicate_acks": a.duplicate_acks}
     finally:
         await asyncio.gather(a.stop(), b.stop())
 
 
-FIELDS = ["scenario", "proto", "sent", "acked", "delivered", "lost", "duplicates", "extra_ms"]
+FIELDS = ["scenario", "proto", "sent", "acked", "delivered", "lost", "duplicates", "extra_ms", "duplicate_acks"]
 
 
 async def run_all(base, protos, n):

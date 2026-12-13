@@ -1,3 +1,5 @@
+> Historical planning notes from before integration. For the running implementation and current test results see [the design report](design_document.md) and [revision summary](../output/pdf/member_summary.pdf).
+
 # Frontend, Benchmarks & Documentation (Member 4)
 
 Code: `client/` · `benchmarks/` · design document: `docs/design_document.md` → `docs/design_document.pdf`

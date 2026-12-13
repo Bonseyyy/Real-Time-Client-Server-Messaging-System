@@ -59,14 +59,23 @@ class Server:
 
 
 @pytest.fixture(scope="session")
-def server():
-    import main  # the real application
+def server(tmp_path_factory):
+    # Isolate wire-format tests from account enrollment. Integration tests use
+    # the unmodified application and real tokens in a separate process.
+    import os
+    os.environ["CHAT_DB_PATH"] = str(tmp_path_factory.mktemp("wire") / "test.db")
+    import main
+    from protocols import InMemoryStore
+    from protocols.core import default_resolver
+    main.authenticate = lambda user, token: bool(user.strip())
+    main.messenger.set_store(InMemoryStore())
+    main.messenger.set_resolver(default_resolver)
 
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
     port = s.getsockname()[1]
     s.close()
-    config = uvicorn.Config(main.app, host="127.0.0.1", port=port, log_level="warning",
+    config = uvicorn.Config(main.app, host="127.0.0.1", port=port, log_level="warning", ws="websockets-sansio",
                             ws_ping_interval=20, ws_ping_timeout=20)
     srv = uvicorn.Server(config)
     thread = threading.Thread(target=srv.run, daemon=True)

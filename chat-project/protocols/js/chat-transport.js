@@ -355,6 +355,7 @@
       case "chat": return this._onChat(m);
       case "ack": return this._onAck(m);
       case "receipt": return this._emit("receipt", m);
+      case "group_update": return this._emit("group_update", m);
       case "presence": return this._emit("presence", m);
       case "pong": return this._onPong(m);
       case "error": return this._onErrorFrame(m);

@@ -37,7 +37,7 @@ _DUMMY_SALT = secrets.token_bytes(16)  # used to hash wrong logins for unknown u
 
 # ---- helpers ---------------------------------------------------------------
 def validate_username(username: str) -> str:
-    if not isinstance(username, str) or not USERNAME_RE.match(username):
+    if not isinstance(username, str) or not USERNAME_RE.fullmatch(username):
         raise StorageError("username must be 3-32 characters: letters, digits, '_', '.' or '-'")
     return username
 

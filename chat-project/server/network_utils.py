@@ -27,7 +27,7 @@ def print_access_info(port: int) -> None:
     print("=" * 60)
     print(f" Chat client  : {url}/")
     print(f" Stats page   : {url}/stats/ui")
-    print(f" WebSocket    : ws://{ip}:{port}/ws?user=<name>")
+    print(f" WebSocket    : ws://{ip}:{port}/ws?user=<name>&token=<token>")
     print(" Phones must be on the SAME Wi-Fi as this laptop.")
     print("=" * 60)
     try:
@@ -36,5 +36,5 @@ def print_access_info(port: int) -> None:
         qr.add_data(url + "/")
         qr.make(fit=True)
         qr.print_ascii(invert=True)
-    except ImportError:
+    except (ImportError, UnicodeError):
         print(" (pip install qrcode to show a QR code here)")

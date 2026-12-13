@@ -1,5 +1,7 @@
 # Wire protocol specification (Member 2)
 
+Register or log in at /register or /login. Supply user and token on every messaging URL. Group targets use group:&lt;id&gt;. SQLite stores one sequence per message and one receipt per recipient.
+
 Two application-layer protocols, **one JSON schema**. A WebSocket client and an SSE client can chat with each other.
 
 | | Protocol A: JSON over WebSocket | Protocol B: REST + Server-Sent Events |
@@ -25,12 +27,12 @@ Two application-layer protocols, **one JSON schema**. A WebSocket client and an 
 | Field | Rule |
 |---|---|
 | `id` | required, string, 1-64 chars of `[A-Za-z0-9_.:-]` (a UUID). **Idempotency key** together with the sender |
-| `recipient` | required, 1-64 chars, no control characters. A user name (or a group name once Member 3 adds groups) |
+| `recipient` | required, 1-64 chars, no control characters. A registered username or group:3 for group 3 |
 | `body` | required, 1-4000 characters, not blank, valid Unicode text |
 | `ts` | optional number; echoed back as `client_ts` |
 | anything else | ignored, never forwarded |
 
-REST: same JSON body (`"type"` not needed), user in the query string: `POST /api/messages?user=alice[&token=...]`. Body limit 32 KB.
+REST: same JSON body (`"type"` not needed), user in the query string: `POST /api/messages?user=alice&token=...`. Body limit 32 KB.
 
 ## Server -> client messages
 
@@ -38,7 +40,7 @@ REST: same JSON body (`"type"` not needed), user in the query string: `POST /api
 {"type":"welcome","user":"bob","protocol":"websocket","store_id":"a1b2c3","server_ts":1700000000000,"pending":2}
 {"type":"chat","seq":12,"id":"3f2c...","sender":"alice","recipient":"bob","body":"hi","ts":1700000000123}
       // + "replayed":true   if this is a re-send (offline backlog / sync)
-      // + "group":"team"    if sent to a group
+      // + "group":"group:3"    if sent to a group
       // + "client_ts":...   if the sender supplied ts
 {"type":"ack","id":"3f2c...","status":"stored","seq":12,"delivered":1,"queued":0,"duplicate":false,"ts":...}
 {"type":"receipt","id":"3f2c...","status":"delivered","to":"bob","seq":12,"ts":...}
@@ -56,7 +58,7 @@ REST: same JSON body (`"type"` not needed), user in the query string: `POST /api
 
 | Endpoint | Purpose | Success | Errors |
 |---|---|---|---|
-| `GET /sse?user=U[&token=T][&last_seq=N]` | event stream; `Last-Event-ID` header also accepted | `200 text/event-stream` | 400 `bad_user`, 401 `unauthorized` |
+| `GET /sse?user=U&token=T[&last_seq=N]` | event stream; `Last-Event-ID` header also accepted | `200 text/event-stream` | 400 `bad_user`, 401 `unauthorized` |
 | `POST /api/messages?user=U` | send a chat message | `201` ack (new) / `200` ack (`duplicate:true`) | 400 `bad_json` `bad_id` `bad_field` `too_long` · 404 `unknown_recipient` · 409 `id_conflict` · 413 `too_large` |
 | `POST /api/received?user=U` `{"seqs":[..]}` | acknowledge messages | `200 {"type":"received_ok","count":n}` | 400 |
 | `GET /api/sync?user=U&after=N&limit=200` | cursor-paged history (no side effects) | `200 {"messages":[...],"has_more":..,"next_after":..}` | 400/401 |

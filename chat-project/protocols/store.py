@@ -11,10 +11,9 @@ the SQLite implementation without touching any protocol code:
 
     messenger.set_store(SqliteMessageStore(...))
 
-Contract for implementers (all methods are synchronous and called from the
-asyncio loop thread):
+Contract for implementers (synchronous methods, writes may run in worker threads):
   * add() is atomic: the dedup check and the insert happen together.
-  * seq is a strictly increasing integer, unique across ALL records.
+  * seq increases per inbox. Group recipients may share a message sequence.
   * One record per (message, recipient). A group message yields one record per member.
   * instance_id identifies the store's lifetime. Clients reset their duplicate
     filter when it changes, so it MUST change if seq numbers can restart

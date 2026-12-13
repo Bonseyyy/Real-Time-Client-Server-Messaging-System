@@ -114,7 +114,7 @@ def create_router(manager) -> APIRouter:
 
     @router.get("/history")
     def history_route(
-        since: int = Query(0, ge=0, description="return messages with seq > since"),
+        since: int = Query(0, ge=0, le=2**63-1, description="return messages with seq > since"),
         limit: int = Query(1000, ge=1, le=messages.MAX_HISTORY_LIMIT),
         user: str = Depends(current_user),
     ):

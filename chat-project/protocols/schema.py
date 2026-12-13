@@ -152,7 +152,7 @@ def parse_chat(msg: Dict[str, Any]) -> ChatRequest:
 
     client_ts = msg.get("ts")
     if client_ts is not None:
-        if isinstance(client_ts, bool) or not isinstance(client_ts, (int, float)) or not math.isfinite(client_ts):
+        if isinstance(client_ts, bool) or not isinstance(client_ts, (int, float)) or not -1e308 <= client_ts <= 1e308:
             raise ProtocolError("bad_field", "'ts' must be a number", msg_id=hint)
 
     return ChatRequest(id=raw_id, recipient=recipient, body=body, client_ts=client_ts)

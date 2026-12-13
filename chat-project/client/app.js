@@ -16,7 +16,7 @@ const $ = (id) => document.getElementById(id);
 const HISTORY_PAGE = 1000;
 
 const state = {
-  token: null, me: null, storage: true,
+  token: null, me: null,
   protocol: lsGet("proto") || "ws",
   transport: null,
   users: [], groups: [],
@@ -46,26 +46,18 @@ async function api(path, { method = "GET", body } = {}) {
   return data;
 }
 
-/** Is Member 3's storage wired into the server? (/stats/protocols tells which store is active) */
-async function detectStorage() {
-  try {
-    const s = await api("/stats/protocols");
-    return !!(s.store && s.store.store === "sqlite");
-  } catch (_) { return true; }
-}
-
-// ---- local cache (instant UI on reload; the server stays the source of truth) ---
-function cacheKey() { return `chat-ui.v2:${state.me}`; }
+// Only unsent or failed messages need a local copy.
+function cacheKey() { return `chat-ui.v3:${state.me}`; }
 function saveLocal() {
   if (!state.me) return;
-  const data = [...state.messages.entries()].map(([k, list]) => [k, list.slice(-500)]);
+  const data = [...state.messages.entries()].map(([k, list]) => [k, list.filter(m => m.pending || m.failed)]).filter(([, list]) => list.length);
   lsSet(cacheKey(), JSON.stringify({ historySeq: state.historySeq, data }));
 }
 function loadLocal() {
   try {
     const raw = JSON.parse(lsGet(cacheKey()) || "null");
     state.messages = new Map(raw ? raw.data : []);
-    state.historySeq = raw ? raw.historySeq || 0 : 0;
+    state.historySeq = 0; // Fetch complete history on every login, including older group messages.
   } catch (_) { state.messages = new Map(); state.historySeq = 0; }
 }
 
@@ -104,7 +96,7 @@ function addMessage(raw, { silent = false, pending = false } = {}) {
   state.messages.set(key, list);
   if (!state.users.some((u) => "u:" + u.username === key) && key.startsWith("u:"))
     state.users.push({ username: key.slice(2), online: null });
-  saveLocal();
+  if (!silent) saveLocal();
   if (!silent) { renderDirectory(); if (key === state.active) renderMessages(); }
 }
 
@@ -119,16 +111,19 @@ function updateMine(id, patch) {
 /** Pull everything newer than our cursor from the database (paged). Fills gaps
  *  after a reload, on a new device, and our own messages sent from other devices. */
 async function loadHistory() {
-  if (!state.storage || !state.token) return;
+  if (!state.token) return;
+  const token = state.token;
   try {
     for (;;) {
       const page = await api(`/history?since=${state.historySeq}&limit=${HISTORY_PAGE}`);
+      if (token !== state.token) return;
       for (const m of page.messages || []) addMessage(m, { silent: true });
       state.historySeq = Math.max(state.historySeq, page.last_seq || 0);
       if (!page.messages || page.messages.length < HISTORY_PAGE) break;
     }
     saveLocal(); renderDirectory(); renderMessages();
   } catch (err) {
+    if (token !== state.token) return;
     if (err.status === 401) return sessionExpired();
   }
 }
@@ -159,8 +154,8 @@ async function enterApp(token, username) {
   $("protocol").value = state.protocol;
   renderDirectory();
   await refreshDirectory();
+  if (state.token !== token) return;
   connectTransport();
-  loadHistory();
   clearInterval(state.directoryTimer);
   state.directoryTimer = setInterval(refreshDirectory, 15000);
 }
@@ -181,6 +176,9 @@ async function logout() {
   $("chat-screen").classList.add("hidden");
   $("login-screen").classList.remove("hidden");
   $("password").value = "";
+  $("messages").replaceChildren();
+  $("message-input").value = "";
+  $("message-input").disabled = $("send-button").disabled = true;
   setActiveHeader(null);
 }
 
@@ -196,7 +194,15 @@ function connectTransport() {
     if (s === "online" && state.protocol === "ws") chat.startLatencyReports(5000);
     if (s !== "online") $("rtt").textContent = state.protocol === "ws" ? "RTT –" : "RTT n/a (SSE)";
   });
-  chat.on("welcome", () => { loadHistory(); renderOutbox(); });
+  chat.on("welcome", () => { refreshDirectory(); loadHistory(); renderOutbox(); });
+  chat.on("group_update", ({group}) => {
+    if (state.transport !== chat) return;
+    state.groups = [...state.groups.filter(g => g.id !== group.id), group];
+    renderDirectory();
+    if (state.active) setActiveHeader(state.active);
+    state.historySeq = 0;
+    loadHistory();
+  });
   chat.on("message", (m) => addMessage(m));
   chat.on("ack", (a) => updateMine(a.id, { pending: false, acked: true, seq: a.seq }));
   chat.on("receipt", (r) => updateMine(r.id, { delivered: true }));
@@ -221,27 +227,10 @@ function renderOutbox() {
 // ---- directory (Member 3) ---------------------------------------------------------
 async function refreshDirectory() {
   if (!state.me) return;
-  if (!state.storage) {
-    // Stand-alone server: no accounts table, so list who is connected right now
-    // (Member 1's GET /online) plus everyone we already chatted with.
-    try {
-      const { online = [] } = await api("/online");
-      const known = new Map(state.users.map((u) => [u.username, u]));
-      for (const name of online) known.set(name, { username: name });
-      for (const key of state.messages.keys())
-        if (key.startsWith("u:") && !known.has(key.slice(2))) known.set(key.slice(2), { username: key.slice(2) });
-      for (const name of known.keys()) state.presence.set(name, online.includes(name));
-      // keep people who are online, who we talked to, or whose chat is open; forget the rest
-      state.users = [...known.values()].filter((u) => online.includes(u.username) ||
-        state.messages.has("u:" + u.username) || state.active === "u:" + u.username);
-      $("directory-error").textContent = "";
-    } catch (err) { $("directory-error").textContent = "Directory unavailable: " + errorText(err); }
-    renderDirectory();
-    if (state.active) setActiveHeader(state.active);
-    return;
-  }
+  const token = state.token;
   try {
     const [users, groups] = await Promise.all([api("/users"), api("/groups")]);
+    if (token !== state.token) return;
     const known = new Map(state.users.map((u) => [u.username, u]));
     for (const u of users.users || []) known.set(u.username, u);
     state.users = [...known.values()];
@@ -251,6 +240,7 @@ async function refreshDirectory() {
     renderDirectory();
     if (state.active) setActiveHeader(state.active);
   } catch (err) {
+    if (token !== state.token) return;
     if (err.status === 401) return sessionExpired();
     $("directory-error").textContent = "Directory unavailable: " + errorText(err);
   }
@@ -320,6 +310,7 @@ function openConversation(key) {
 function statusText(m) {
   if (m.sender !== state.me) return "";
   if (m.failed) return " · failed";
+  if (m.delivered && m.group != null) return " - received by at least one member";
   if (m.delivered) return " · ✓✓ delivered";
   if (m.acked) return " · ✓ sent";
   return " · sending…";
@@ -424,14 +415,9 @@ function toast(message) {
 // ---- wiring -------------------------------------------------------------------------
 $("login-form").addEventListener("submit", (e) => {
   e.preventDefault();
-  if (state.storage) authenticate(false); else $("demo-button").click();
+  authenticate(false);
 });
 $("register-button").addEventListener("click", () => authenticate(true));
-$("demo-button").addEventListener("click", () => {
-  const username = $("username").value.trim();
-  if (!username) { $("login-error").textContent = "Enter a username."; return; }
-  enterApp(null, username);
-});
 $("logout-button").addEventListener("click", logout);
 $("new-group-button").addEventListener("click", () => openDialog("group"));
 $("new-chat-button").addEventListener("click", () => openDialog("chat"));
@@ -451,23 +437,10 @@ $("protocol").addEventListener("change", (e) => {
 });
 
 (async function boot() {
-  state.storage = await detectStorage();
-  if (!state.storage) {
-    // Server started with CHAT_STORAGE=0: no accounts, any name is accepted.
-    // The server as shipped (storage not wired into main.py): name-only login.
-    $("demo-button").classList.remove("hidden", "secondary");
-    $("demo-button").textContent = "Join chat";
-    for (const id of ["password", "login-button", "register-button"]) $(id).classList.add("hidden");
-    $("password").required = false;
-    $("login-sub").textContent = "Pick a name to start chatting on the local Wi-Fi.";
-    $("new-group-button").classList.add("hidden");
-    $("group-title").classList.add("hidden");
-    $("mode-note").textContent = "Enter a name to join. Accounts and groups appear automatically once the database is connected on the server.";
-  }
   try {
     const session = JSON.parse(sessionStorage.getItem("session") || "null");
-    if (session && session.username) {
-      if (state.storage && session.token) {
+    if (session && session.username && session.token) {
+      if (session.token) {
         state.token = session.token;
         await api("/me");                       // token still valid?
       }

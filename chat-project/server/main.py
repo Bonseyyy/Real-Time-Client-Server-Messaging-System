@@ -16,11 +16,7 @@ Endpoints
   GET  /stats/protocols  dedup / ack / replay counters                           [Member 2]
   GET  /                 serves ../client/ (Member 4's UI) when the folder exists
 
-Integration points for teammates
-  * Member 2: call `set_message_handler(fn)` with  async fn(conn, msg: dict) -> None
-              to replace the default router (dedup / ACK / offline sync live there).
-              Also register SSE connections with `manager.connect(Connection(..., protocol="sse"))`.
-  * Member 3: replace `authenticate()` with real token/JWT validation.
+All messaging endpoints require a token issued by /register or /login.
 """
 import json
 import logging
@@ -32,8 +28,10 @@ from typing import Awaitable, Callable, Optional
 import uvicorn
 from fastapi import FastAPI, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
+from starlette.websockets import WebSocketState
 from fastapi.staticfiles import StaticFiles
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from connection_manager import Connection, ConnectionManager
 from metrics import metrics
 from network_utils import print_access_info
@@ -56,25 +54,12 @@ manager = ConnectionManager(metrics)
 MessageHandler = Callable[[Connection, dict], Awaitable[None]]
 
 
-def authenticate(user: str, token: Optional[str]) -> bool:
-    """PLACEHOLDER: Member 3 replaces this with real login/JWT validation."""
-    return bool(user and user.strip())
+from storage.auth import authenticate
+from storage.api import create_router
+from storage.protocol_store import SQLiteStore, resolve
 
-
-async def default_handler(conn: Connection, msg: dict) -> None:
-    """Minimal 1-to-1 router so the server works stand-alone.
-    Member 2 replaces it with the full pipeline (validate -> dedup -> store -> route -> ACK)."""
-    recipient = msg.get("recipient")
-    if not recipient:
-        await manager.send_to_conn(conn, json.dumps({"type": "error", "error": "missing 'recipient'"}))
-        return
-    delivered = await manager.send_to_user(recipient, json.dumps(msg))
-    await manager.send_to_conn(
-        conn, json.dumps({"type": "ack", "id": msg.get("id"), "delivered": delivered})
-    )
-
-
-_handler: MessageHandler = default_handler
+app.include_router(create_router(manager))
+_handler: MessageHandler
 
 
 def set_message_handler(fn: MessageHandler) -> None:
@@ -114,8 +99,15 @@ async def ws_endpoint(ws: WebSocket, user: str = Query(...), token: Optional[str
     await manager.broadcast(json.dumps({"type": "presence", "user": user, "online": True}), exclude=conn)
 
     try:
-        while True:
-            raw = await ws.receive_text()
+        while ws.application_state == WebSocketState.CONNECTED:
+            event = await ws.receive()
+            if event["type"] == "websocket.disconnect":
+                break
+            raw = event.get("text")
+            if raw is None:
+                metrics.record_error()
+                await manager.send_to_conn(conn, json.dumps({"type":"error", "error":"Text JSON required"}))
+                continue
             t0 = time.perf_counter()
             metrics.record_in(len(raw.encode("utf-8")))
 
@@ -226,7 +218,7 @@ async def stats_ui():
 # Must be installed BEFORE the static mount below: that mount matches every path.
 # --------------------------------------------------------------------------
 messenger = install_protocols(
-    app, manager, metrics,
+    app, manager, metrics, store=SQLiteStore(), resolver=resolve,
     authenticate=lambda user, token: authenticate(user, token),  # late-bound: Member 3 may replace authenticate()
     set_message_handler=set_message_handler,
     set_connect_handler=set_connect_handler,
@@ -245,4 +237,4 @@ if __name__ == "__main__":
     print_access_info(PORT)
     # ws_ping_* makes uvicorn send WebSocket pings: dead phones (Wi-Fi dropped,
     # battery died) are detected within ~40 s and cleaned up automatically.
-    uvicorn.run(app, host="0.0.0.0", port=PORT, ws_ping_interval=20, ws_ping_timeout=20)
+    uvicorn.run(app, host=os.getenv("CHAT_HOST", "0.0.0.0"), port=PORT, access_log=False, log_level="warning", ws="websockets-sansio", ws_ping_interval=20, ws_ping_timeout=20)

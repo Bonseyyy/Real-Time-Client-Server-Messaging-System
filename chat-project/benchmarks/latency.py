@@ -16,6 +16,9 @@ async def run_latency(base: str, proto: str, n: int = 200, interval: float = 0.0
         ids = []
         for _ in range(n):
             ids.append(await a.send(b.name, "ping"))
+            # Equal pacing for both protocols, one outstanding message at a time.
+            mid = ids[-1]
+            await wait_until(lambda: mid in a.ack_at and mid in b.recv_at, timeout=10)
             await asyncio.sleep(interval)
         await wait_until(lambda: all(i in b.recv_at and i in a.ack_at for i in ids), timeout=10)
         delivery = [(b.recv_at[i] - a.sent_at[i]) * 1000 for i in ids if i in b.recv_at]

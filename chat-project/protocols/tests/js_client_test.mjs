@@ -25,7 +25,7 @@ const ChatTransport = require("../js/chat-transport.js");
 const PORT = 18000 + Math.floor(Math.random() * 1000);
 const BASE = `http://127.0.0.1:${PORT}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-let EventSourceImpl = null;
+let EventSourceImpl = globalThis.EventSource || null;
 
 async function waitFor(pred, what, ms = 4000) {
   const end = Date.now() + ms;
@@ -65,7 +65,7 @@ async function test(name, fn, { needsSse = false } = {}) {
 
 // ---------------------------------------------------------------------------------------
 const python = process.env.PYTHON || (process.platform === "win32" ? "python" : "python3");
-const server = spawn(python, ["main.py"], { cwd: serverDir, env: { ...process.env, PORT: String(PORT) }, stdio: "ignore" });
+const server = spawn(python, [path.resolve(here, "wire_server.py")], { cwd: serverDir, env: { ...process.env, PORT: String(PORT) }, stdio: "ignore" });
 server.on("error", (e) => { console.error("cannot start server:", e.message); process.exit(2); });
 const opened = [];
 async function finish() {

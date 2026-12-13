@@ -6,7 +6,8 @@ Modules
   auth.py      register / login / tokens (salted PBKDF2 password hashes)
   messages.py  message log with seq numbers, de-duplication, history / offline sync
   groups.py    groups and their members
-  delivery.py  store-then-forward for 1-to-1 and group messages (uses Member 1's manager)
+  protocol_store.py  SQLite message and receipt store for both protocols
+  delivery.py  earlier standalone helper, unused by the server
   api.py       REST endpoints: /register /login /history /groups ...
   errors.py    StorageError (message + HTTP status)
 

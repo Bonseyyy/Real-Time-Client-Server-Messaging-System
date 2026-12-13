@@ -38,6 +38,7 @@ class BenchClient:
         self.sent_at: dict[str, float] = {}
         self.ack_at: dict[str, float] = {}
         self.recv_at: dict[str, float] = {}
+        self.duplicate_acks = 0
         self.duplicates = 0
         self.recv_from: dict[str, str] = {}
         self._ws = None
@@ -74,6 +75,7 @@ class BenchClient:
             ws_base = self.base.replace("https://", "wss://", 1).replace("http://", "ws://", 1)
             self._ws = await websockets.connect(f"{ws_base}/ws?{self._params()}", max_queue=None, open_timeout=10)
             self._reader = asyncio.create_task(self._ws_loop())
+            await asyncio.wait_for(self._ready.wait(), timeout=10)
         else:
             self._reader = asyncio.create_task(self._sse_loop())
             await asyncio.wait_for(self._ready.wait(), timeout=10)
@@ -92,7 +94,9 @@ class BenchClient:
         now = time.perf_counter()
         kind = obj.get("type")
         if kind == "welcome": self._ready.set()
-        elif kind == "ack": self.ack_at.setdefault(obj.get("id"), now)
+        elif kind == "ack":
+            self.ack_at.setdefault(obj.get("id"), now)
+            self.duplicate_acks += int(bool(obj.get("duplicate")))
         elif kind == "chat":
             msg_id = obj.get("id")
             if msg_id in self.recv_at: self.duplicates += 1

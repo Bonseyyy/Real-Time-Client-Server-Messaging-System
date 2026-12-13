@@ -11,7 +11,7 @@ python -m pip install -r requirements.txt
 python -m pip install -r benchmarks/requirements.txt
 ```
 
-If the account routes from Member 3 are installed, benchmarks register unique test users (or log them in if they already exist). Without those routes (the current `server/main.py`, where `/register` answers 405), they use the standalone server's username-based identity. Run against an isolated test database if benchmark data should not remain in the project database.
+The suite registers test accounts. Automatic runs use a temporary SQLite database. With --base, accounts and messages remain on the selected server. The direct versus group comparison in groups.csv measures time until the last intended user receives the message. Use results/ for the integrated application. Files beside the scripts are historical.
 
 ## Run everything (one command)
 

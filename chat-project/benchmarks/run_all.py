@@ -16,6 +16,7 @@ import socket
 import subprocess
 import sys
 import time
+import tempfile
 
 import httpx
 
@@ -24,6 +25,7 @@ SERVER_DIR = os.path.join(HERE, "..", "server")
 RESULTS = os.path.join(HERE, "results")
 sys.path.insert(0, HERE)
 
+import groups
 import latency  # noqa: E402
 import plot_results  # noqa: E402
 import reliability  # noqa: E402
@@ -35,11 +37,11 @@ def free_port():
     return port
 
 
-def start_server():
+def start_server(db_path):
     port = free_port()
     log = open(os.path.join(RESULTS, "server.log"), "w")
     proc = subprocess.Popen([sys.executable, "main.py"], cwd=SERVER_DIR, stdout=log, stderr=subprocess.STDOUT,
-                            env={**os.environ, "PORT": str(port)})
+                            env={**os.environ, "PORT": str(port), "CHAT_DB_PATH": db_path, "CHAT_HOST": "127.0.0.1"})
     base = f"http://127.0.0.1:{port}"
     for _ in range(100):
         try:
@@ -74,10 +76,10 @@ def md_scal(rows):
 
 
 def md_rel(rows):
-    out = ["| Scenario | Protocol | Sent | Delivered | Lost | Duplicates | Replay time (ms) |", "|---|---|---|---|---|---|---|"]
+    out = ["| Scenario | Protocol | Sent | ACKed | Delivered | Lost | Duplicates | Replay time (ms) |", "|---|---|---|---|---|---|---|---|"]
     for r in rows:
         extra = "" if r["extra_ms"] != r["extra_ms"] else f"{r['extra_ms']:.1f}"
-        out.append(f"| {r['scenario']} | {r['proto']} | {r['sent']} | {r['delivered']} | {r['lost']} | {r['duplicates']} | {extra} |")
+        out.append(f"| {r['scenario']} | {r['proto']} | {r['sent']} | {r['acked']} | {r['delivered']} | {r['lost']} | {r['duplicates']} | {extra} |")
     return "\n".join(out)
 
 
@@ -93,7 +95,8 @@ async def run(base, args):
             scal.append(await scalability.run_scalability(base, proto, c, args.m))
     print("reliability ...", flush=True)
     rel = await reliability.run_all(base, ["ws", "sse"], args.r)
-    return lat, scal, rel
+    comparison = await groups.run(base, os.path.join(RESULTS, "groups.csv"), args.n)
+    return lat, scal, rel, comparison
 
 
 def main():
@@ -108,14 +111,16 @@ def main():
 
     proc = None
     base = args.base
+    temp = tempfile.TemporaryDirectory()
     if not base:
-        proc, base = start_server()
+        proc, base = start_server(os.path.join(temp.name, "bench.db"))
         print("started server at", base)
     try:
-        lat, scal, rel = asyncio.run(run(base, args))
+        lat, scal, rel, comparison = asyncio.run(run(base, args))
     finally:
         if proc:
             proc.terminate(); proc.wait(timeout=10)
+        temp.cleanup()
 
     latency.save_csv(lat, os.path.join(RESULTS, "latency.csv"))
     scalability.save_csv(scal, os.path.join(RESULTS, "scalability.csv"))
@@ -128,9 +133,12 @@ def main():
         "# Benchmark results", env,
         "## Latency (one sender, one recipient)", md_latency(lat), "![latency](latency.png)",
         f"## Scalability ({args.m} messages per client, ring traffic)", md_scal(scal), "![scalability](scalability.png)",
+        "## Direct and group delivery to last recipient", 
+        "| Protocol | Recipients | Sends | Mean ms | p95 ms |\n|---|---|---|---|---|\n" +
+        "\n".join("| " + " | ".join(map(str, row)) + " |" for row in comparison),
         "## Reliability under failures", md_rel(rel),
     ]) + "\n"
-    with open(os.path.join(RESULTS, "summary.md"), "w") as f:
+    with open(os.path.join(RESULTS, "summary.md"), "w", encoding="utf8") as f:
         f.write(summary)
     print(summary)
 
