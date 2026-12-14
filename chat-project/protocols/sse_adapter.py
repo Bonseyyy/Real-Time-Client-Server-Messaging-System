@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import secrets
 import time
 from typing import Callable, Optional, Set
 
@@ -43,6 +44,8 @@ from .schema import (
 log = logging.getLogger("protocols.sse")
 
 SSE_KEEPALIVE_S = 15.0
+HEARTBEAT_INTERVAL_S = 2.5
+HEARTBEAT_TIMEOUT_S = 8.0
 SSE_QUEUE_MAX = 1000
 DEFAULT_SYNC_LIMIT = 200
 MAX_SYNC_LIMIT = 1000
@@ -92,6 +95,8 @@ def _error_response(err: ProtocolError) -> Response:
 def build_router(messenger: Messenger, manager, metrics,
                  authenticate: Callable[[str, Optional[str]], bool]) -> APIRouter:
     router = APIRouter()
+    # One deadline per browser stream, separate even for tabs of the same user.
+    deadlines: dict[tuple[str, str], float] = {}
 
     def _check_user(user: Optional[str], token: Optional[str]) -> str:
         user = validate_username(user)
@@ -153,10 +158,24 @@ def build_router(messenger: Messenger, manager, metrics,
             "next_after": rows[-1].seq if rows else after,
         })
 
+    @router.post("/api/heartbeat")
+    async def heartbeat(stream: str, user: Optional[str] = Query(None),
+                        token: Optional[str] = Query(None)):
+        try:
+            key = (_check_user(user, token), stream)
+        except ProtocolError as err:
+            return _error_response(err)
+        now = time.monotonic()
+        if deadlines.get(key, 0) <= now:
+            return Response(status_code=410)
+        deadlines[key] = now + HEARTBEAT_TIMEOUT_S
+        return Response(status_code=204)
+
     # ---- server -> client: the event stream -------------------------------------
     @router.get("/sse")
     async def sse(request: Request, user: Optional[str] = Query(None),
-                  token: Optional[str] = Query(None), last_seq: Optional[int] = Query(None, ge=0)):
+                  token: Optional[str] = Query(None), last_seq: Optional[int] = Query(None, ge=0),
+                  heartbeat: bool = False):
         try:
             user = _check_user(user, token)
         except ProtocolError as err:
@@ -182,12 +201,18 @@ def build_router(messenger: Messenger, manager, metrics,
         conn = Connection(user=user, protocol="sse", send_fn=send_fn, remote=remote)
 
         async def event_stream():
+            key = (user, secrets.token_hex(16))
             try:
                 # Register and read the backlog with NO await in between (see core.py).
                 manager.connect(conn)
                 backlog = messenger.collect_backlog(user, last_seq)
                 yield "retry: 3000\n\n"  # EventSource reconnect delay hint (ms)
-                yield _sse_format(dumps(welcome_frame(user, "sse", messenger.store.instance_id, len(backlog))))
+                welcome = welcome_frame(user, "sse", messenger.store.instance_id, len(backlog))
+                if heartbeat:
+                    deadlines[key] = time.monotonic() + HEARTBEAT_TIMEOUT_S
+                    welcome["stream"] = key[1]
+                    welcome["heartbeat_ms"] = int(HEARTBEAT_INTERVAL_S * 1000)
+                yield _sse_format(dumps(welcome))
                 _spawn(manager.broadcast(dumps(presence_frame(user, True)), exclude=conn))
 
                 for rec in backlog:
@@ -197,9 +222,18 @@ def build_router(messenger: Messenger, manager, metrics,
                     messenger.counters["replayed"] += 1
 
                 while not state["dead"]:
+                    timeout = SSE_KEEPALIVE_S
+                    if heartbeat:
+                        # Check even when chats arrive continuously. A successful
+                        # server write alone cannot confirm the phone is alive.
+                        timeout = deadlines[key] - time.monotonic()
+                        if timeout <= 0:
+                            return
                     try:
-                        data = await asyncio.wait_for(queue.get(), timeout=SSE_KEEPALIVE_S)
+                        data = await asyncio.wait_for(queue.get(), timeout=timeout)
                     except asyncio.TimeoutError:
+                        if heartbeat:
+                            continue
                         if await request.is_disconnected():
                             return
                         yield ": keepalive\n\n"
@@ -209,6 +243,7 @@ def build_router(messenger: Messenger, manager, metrics,
                 # Runs when the client leaves, errors, or the stream is cancelled.
                 # Only synchronous work + a detached task: awaiting inside a cancelled
                 # scope would be cancelled again immediately.
+                deadlines.pop(key, None)
                 manager.disconnect(conn)
                 if not manager.is_online(user):
                     _spawn(manager.broadcast(dumps(presence_frame(user, False))))

@@ -27,7 +27,6 @@ sys.path.insert(0, HERE)
 
 import groups
 import latency  # noqa: E402
-import plot_results  # noqa: E402
 import reliability  # noqa: E402
 import scalability  # noqa: E402
 
@@ -37,9 +36,9 @@ def free_port():
     return port
 
 
-def start_server(db_path):
+def start_server(db_path, log_path=None):
     port = free_port()
-    log = open(os.path.join(RESULTS, "server.log"), "w")
+    log = open(log_path or os.path.join(RESULTS, "server.log"), "w")
     proc = subprocess.Popen([sys.executable, "main.py"], cwd=SERVER_DIR, stdout=log, stderr=subprocess.STDOUT,
                             env={**os.environ, "PORT": str(port), "CHAT_DB_PATH": db_path, "CHAT_HOST": "127.0.0.1"})
     base = f"http://127.0.0.1:{port}"
@@ -125,6 +124,7 @@ def main():
     latency.save_csv(lat, os.path.join(RESULTS, "latency.csv"))
     scalability.save_csv(scal, os.path.join(RESULTS, "scalability.csv"))
     reliability.save_csv(rel, os.path.join(RESULTS, "reliability.csv"))
+    import plot_results
     plot_results.main()
 
     env = (f"Run {datetime.datetime.now():%Y-%m-%d %H:%M} · server {base} · {platform.system()} {platform.machine()} · "

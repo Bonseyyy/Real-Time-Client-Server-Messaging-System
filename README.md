@@ -23,11 +23,13 @@ Open the printed LAN URL from the phones on the same trusted Wi-Fi. Use the lapt
 
 ## Five-minute demo
 
+Keep screens awake and rehearse on the actual hotspot. Enter inserts a line break. Tap Send or press Ctrl+Enter (Cmd+Enter on Mac) to send. Test Arabic, quotes, braces, pipes, backslashes, literal `\n` and `\t`, and real line breaks.
+
 1. Register four users. Open /stats/ui on the laptop and check all four connections.
 2. Select REST + SSE on one phone. Exchange direct messages both ways with a WebSocket user.
 3. Create a group with the other three users. Send a message and verify separate direct and group logs.
-4. Disable Wi-Fi on one phone. Send two messages, reconnect it and check automatic replay without duplicate bubbles.
-5. Sign in from a different browser to verify history. Check /stats/protocols for outstanding receipts.
+4. Put one phone in airplane mode with Wi-Fi off. Keep others chatting. Watch the active count fall within about ten seconds. Send numbered direct and group messages, restore the network without touching the app and verify each arrives once in the correct chat. Repeat for both protocols.
+5. Try a wrong password, sign in from a different browser to verify history, then restart the server with the same SQLite file. Check /stats/protocols for outstanding confirmations.
 
 ## Verification and reports
 
@@ -44,7 +46,6 @@ Node with built-in WebSocket and EventSource is only needed for the JavaScript t
 The wire tests use an isolated memory fixture. The account test starts the real server twice with one temporary database. Automatic benchmarks use a separate temporary database. Supplying --base writes test accounts to the selected server.
 
 - [Three-page design report](docs/design_document.pdf) and [source](docs/design_document.md)
-- [Revision by member](output/pdf/member_summary.pdf)
 - [Measurements](benchmarks/results/summary.md) and [protocol reference](protocols/PROTOCOL.md)
 
-The reports describe a dated run. Update the Markdown measurements before rebuilding after a new benchmark. Earlier member notes and the files directly under benchmarks/ describe the original prototype. Use benchmarks/results/ for the integrated application.
+The design report describes a dated run. Update the Markdown measurements before rebuilding after a new benchmark. Earlier member notes and the files directly under benchmarks/ describe the original prototype. Use benchmarks/results/ for the integrated application.

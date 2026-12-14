@@ -64,7 +64,7 @@ REST: same JSON body (`"type"` not needed), user in the query string: `POST /api
 | `GET /api/sync?user=U&after=N&limit=200` | cursor-paged history (no side effects) | `200 {"messages":[...],"has_more":..,"next_after":..}` | 400/401 |
 | `GET /stats/protocols` | dedup/ack/replay counters | `200` | |
 
-SSE events carry only `data: <json>`; chat events also carry `id: <seq>`. A `: keepalive` comment is sent every 15 s.
+SSE events carry `data: <json>`. Chat events also carry `id: <seq>`. The browser requests `/sse?heartbeat=true` with its credentials. The welcome event supplies a random `stream` ID and `heartbeat_ms` (2500). The browser posts to `/api/heartbeat?stream=...` with the same credentials. HTTP 204 renews that stream for 8 seconds. HTTP 410 means it must reconnect. Clients without this option get a keepalive comment every 15 idle seconds. WebSocket uses native pings every 3 seconds with a 4-second pong timeout.
 
 ## Reliability rules (the guarantees)
 

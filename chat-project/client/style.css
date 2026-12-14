@@ -14,7 +14,7 @@ body { font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 .hidden { display: none !important; }
 .screen { height: 100dvh; }
 
-input, select { font: inherit; color: inherit; background: var(--panel);
+input, textarea, select { font: inherit; color: inherit; background: var(--panel);
   border: 1px solid var(--border); border-radius: 10px; padding: 12px; width: 100%; }
 button { font: inherit; border: 0; border-radius: 10px; padding: 12px 16px;
   background: var(--brand); color: #fff; cursor: pointer; }
@@ -65,7 +65,7 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .msg.pending { opacity: .65; }
 #send-form { display: flex; gap: 8px; padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
   border-top: 1px solid var(--border); }
-#send-form input { flex: 1; min-width: 0; }
+#send-form textarea { flex: 1; min-width: 0; resize: none; }
 
 @media (min-width: 760px) {
   #chat-screen.in-chat #sidebar { display: flex; }

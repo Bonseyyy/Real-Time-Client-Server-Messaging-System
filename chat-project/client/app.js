@@ -341,13 +341,13 @@ function renderMessages() {
   if (nearBottom || list[list.length - 1].sender === state.me) box.scrollTop = box.scrollHeight;
 }
 
-function sendMessage(text) {
-  const body = text.trim();
-  if (!body || !state.active || !state.transport) return;
+function sendMessage(body) {
+  if (!body.trim() || !state.active || !state.transport) return;
   const isGroup = state.active.startsWith("g:");
   const target = isGroup ? "group:" + state.active.slice(2) : state.active.slice(2);
   const id = state.transport.send(target, body);
   if (!id) return;
+  $("message-input").value = "";
   addMessage({ id, sender: state.me, recipient: isGroup ? null : target,
                group: isGroup ? Number(state.active.slice(2)) : null, body, ts: Date.now() }, { pending: true });
   renderOutbox();
@@ -427,7 +427,13 @@ $("back-button").addEventListener("click", () => {
   state.active = null; $("chat-screen").classList.remove("in-chat"); renderDirectory();
 });
 $("send-form").addEventListener("submit", (e) => {
-  e.preventDefault(); sendMessage($("message-input").value); $("message-input").value = "";
+  e.preventDefault(); sendMessage($("message-input").value);
+});
+$("message-input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing) {
+    e.preventDefault();
+    $("send-form").requestSubmit();
+  }
 });
 $("protocol").addEventListener("change", (e) => {
   state.protocol = e.target.value; lsSet("proto", state.protocol);

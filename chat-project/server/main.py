@@ -235,6 +235,7 @@ if os.path.isdir(CLIENT_DIR):
 
 if __name__ == "__main__":
     print_access_info(PORT)
-    # ws_ping_* makes uvicorn send WebSocket pings: dead phones (Wi-Fi dropped,
-    # battery died) are detected within ~40 s and cleaned up automatically.
-    uvicorn.run(app, host=os.getenv("CHAT_HOST", "0.0.0.0"), port=PORT, access_log=False, log_level="warning", ws="websockets-sansio", ws_ping_interval=20, ws_ping_timeout=20)
+    # Allow roughly seven seconds for a silent network drop, plus dashboard refresh.
+    uvicorn.run(app, host=os.getenv("CHAT_HOST", "0.0.0.0"), port=PORT,
+                access_log=False, log_level="warning", ws="websockets-sansio",
+                ws_ping_interval=3, ws_ping_timeout=4)

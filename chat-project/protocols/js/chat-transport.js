@@ -94,6 +94,7 @@
     this._ackSet = {};
     this._ackTimer = null;
     this._pingTimer = null;
+    this._heartbeatTimer = null;
 
     this._outbox = this._load("outbox", []);
     var seen = this._load("seen", { storeId: null, seqs: [] });
@@ -109,7 +110,18 @@
       });
     }
     if (typeof window !== "undefined" && window.addEventListener) {
-      window.addEventListener("online", function () { self._reconnectNow(); });
+      window.addEventListener("offline", function () {
+        if (!self._wantOnline) return;
+        self.close();
+        self._wantOnline = true;  // keep drafts queued and resume on network return
+      });
+      window.addEventListener("online", function () {
+        // A socket can still look open after airplane mode. Start a fresh
+        // connection so replay does not wait for the OS to time it out.
+        if (!self._wantOnline) return;
+        self.close();
+        self.connect();
+      });
     }
   }
 
@@ -172,6 +184,7 @@
   };
 
   ChatTransport.prototype.close = function () {
+    clearInterval(this._heartbeatTimer);
     this._wantOnline = false;
     clearTimeout(this._timer); this._timer = null;
     clearTimeout(this._retryTimer); this._retryTimer = null;
@@ -222,7 +235,7 @@
   ChatTransport.prototype._openSse = function () {
     var self = this;
     if (!this.EventSourceImpl) throw new Error("ChatTransport: EventSource is not available");
-    var es = new this.EventSourceImpl(this.baseUrl + "/sse?" + this._query());
+    var es = new this.EventSourceImpl(this.baseUrl + "/sse?" + this._query() + "&heartbeat=true");
     this._conn = es;
     es.onopen = function () {
       if (self._conn !== es) return;
@@ -234,6 +247,7 @@
     es.onmessage = function (ev) { if (self._conn === es) self._onFrame(ev.data); };
     es.onerror = function () {
       if (self._conn !== es) return;
+      clearInterval(self._heartbeatTimer);
       if (es.readyState === 2) {            // CLOSED: the browser gave up (e.g. HTTP error) -> we retry
         self._conn = null;
         try { es.close(); } catch (e) { /* ignore */ }
@@ -364,6 +378,7 @@
   };
 
   ChatTransport.prototype._onWelcome = function (m) {
+    if (m.stream && m.heartbeat_ms) this._startHeartbeat(m);
     // A different store_id means the server's seq counter may have restarted: forget old seqs,
     // otherwise brand-new messages numbered 1,2,3... would be mistaken for duplicates.
     if (this._seenStore !== m.store_id) {
@@ -373,6 +388,30 @@
       this._saveSeen();
     }
     this._emit("welcome", m);
+  };
+
+  ChatTransport.prototype._startHeartbeat = function (welcome) {
+    var self = this, es = this._conn;
+    var url = this.baseUrl + "/api/heartbeat?" + this._query() +
+              "&stream=" + encodeURIComponent(welcome.stream);
+    clearInterval(this._heartbeatTimer);
+    var timer = this._heartbeatTimer = setInterval(async function () {
+      var controller = new AbortController();
+      var timeout = setTimeout(function () { controller.abort(); }, 2000);
+      try {
+        var res = await self.fetchImpl(url, { method: "POST", signal: controller.signal });
+        if (res.ok) return;
+      } catch (_) {
+        // A silent network cut may leave EventSource reporting OPEN.
+      } finally {
+        clearTimeout(timeout);
+      }
+      if (self._conn !== es || self._heartbeatTimer !== timer || es.readyState !== 1) return;
+      clearInterval(timer);
+      es.close();
+      self._conn = null;
+      self._connectionLost();
+    }, welcome.heartbeat_ms);
   };
 
   ChatTransport.prototype._onChat = function (m) {
